@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pharma Fad — Espace livreur</title>
+  <meta name="theme-color" content="#0E7C3A">
+  <link rel="stylesheet" href="/assets/pf.css">
+  <script src="/assets/shell.js"></script>
+</head>
+<body>
+  <header class="pf-topbar">
+    <span class="pf-logo"><span class="pf-mark">+</span> Pharma Fad <span class="pf-badge">Logistique</span></span>
+    <button class="btn btn-ghost btn-sm" id="out"></button>
+  </header>
+
+  <main id="auth" class="pf-main pf-hidden">
+    <div class="pf-card">
+      <h2>Connexion livreur</h2>
+      <p class="small muted">Livreurs indépendants, employés de pharmacie ou partenaires d'une entreprise de livraison : connectez-vous avec votre compte Pharma Fad.</p>
+      <div class="pf-field"><label>Adresse e-mail</label><input class="pf-input" id="lg-email" type="email"></div>
+      <div class="pf-field"><label>Mot de passe</label><input class="pf-input" id="lg-pass" type="password"></div>
+      <button class="btn btn-primary btn-block" id="lg-in">Se connecter</button>
+    </div>
+  </main>
+
+  <main id="ui" class="pf-main pf-hidden"><div id="view"></div></main>
+  <nav class="pf-bottomnav pf-hidden" id="nav">
+    <a href="#" data-tab="missions" class="active"><span data-ic="bike"></span>Missions</a>
+    <a href="#" data-tab="profile"><span data-ic="pin"></span>Profil & zones</a>
+    <a href="#" data-tab="me"><span data-ic="user"></span>Compte</a>
+  </nav>
+
+  <script>
+  (async () => {
+    const me = await window.requireAuth(["courier"]);
+    if (!me) return;
+    const $ = (s) => document.querySelector(s);
+    const view = $("#view");
+    $("#auth").classList.add("pf-hidden");
+    $("#ui").classList.remove("pf-hidden");
+    $("#nav").classList.remove("pf-hidden");
+    $("#out").innerHTML = icon("logout");
+    $("#out").onclick = async () => { if (await confirmDialog("Déconnexion", "Fermer la session ?", { danger: true, okLabel: "Se déconnecter" })) { await api("/auth/logout", { method: "POST" }); location.reload(); } };
+    document.querySelectorAll("#nav a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); activate(a.dataset.tab); }));
+
+    async function activate(t) {
+      document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === t));
+      if (t === "missions") renderMissions();
+      if (t === "profile") renderProfile();
+      if (t === "me") renderMe();
+      window.scrollTo(0, 0);
+    }
+
+    // ============================== MISSIONS
+    let current = [];
+    async function renderMissions() {
+      view.innerHTML = '<div class="pf-card"><div class="pf-empty">Chargement…</div></div>';
+      const r = await api("/courier/missions");
+      current = r.missions;
+      const active = r.missions.filter((m) => !["delivered", "failed"].includes(m.status));
+      const done = r.missions.filter((m) => ["delivered", "failed"].includes(m.status));
+      view.innerHTML = `
+        <div class="pf-card"><h2>Mes missions</h2>
+          <p class="small muted">Vous ne voyez que les informations de livraison (quartier, adresse, contact) — jamais les ordonnances ni les médicaments.</p>
+        </div>
+        ${active.length ? active.map(missionCard).join("") : '<div class="pf-card"><div class="pf-empty">Aucune mission en cours. Restez disponible pour recevoir des missions des pharmacies.</div></div>'}
+        ${done.length ? '<div class="pf-section-title"><h3 style="margin:0">Historique</h3></div>' + done.map(missionCard).join("") : ""}`;
+      bindMissions();
+    }
+    function missionCard(m) {
+      const steps = ["assigned", "accepted", "picked_up", "in_transit", "delivered"];
+      return `<div class="pf-card" data-mission="${m.id}">
+        <div class="pf-row no-stretch" style="justify-content:space-between">
+          <div style="flex:1"><strong>${m.orderCode}</strong> <span class="small muted">· ${m.pharmacyName}</span>
+            <div class="small muted">Récupération : ${m.pickupAddress || "—"} · Livraison : ${m.deliveryAddress || "—"} (${m.district || "Bamako"})</div>
+          </div>${statusBadge(m.status)}
+        </div>
+        <div class="small" style="margin:8px 0">Frais mission : <strong>${fmtFcfa(m.fee_fcfa)}</strong></div>
+        ${["assigned", "accepted", "picked_up"].includes(m.status) ? `<div class="small">Code de récupération (à donner par la pharmacie) : <strong class="mono">${m.pickup_code}</strong></div>` : ""}
+        ${m.status === "delivered" ? '<div class="small muted">Livraison confirmée avec le code de réception du destinataire.</div>' : ""}
+        ${m.status === "failed" ? '<div class="small" style="color:var(--pf-danger)">Échec de livraison — la pharmacie est notifiée.</div>' : ""}
+        <div class="pf-row no-stretch" style="gap:8px;margin-top:10px" data-actions="${m.id}"></div>
+      </div>`;
+    }
+    function bindMissions() {
+      view.querySelectorAll("[data-mission]").forEach((card) => {
+        const m = current.find((x) => x.id === card.dataset.mission);
+        if (!m) return;
+        const box = card.querySelector("[data-actions]");
+        const act = async (action, body) => {
+          try { await api("/courier/missions/" + m.id + "/" + action, { body: body || {} }); toast("Mission mise à jour", "ok"); renderMissions(); }
+          catch (e) { toast(e.message, "err"); }
+        };
+        const mk = (label, cls, fn) => { const b = document.createElement("button"); b.className = "btn btn-sm " + cls; b.textContent = label; b.onclick = fn; box.appendChild(b); };
+        if (m.status === "assigned") mk("Accepter la mission", "btn-primary", () => act("accept"));
+        if (m.status === "accepted") mk("Colis récupéré", "btn-primary", () => { const code = prompt("Code de récupération donné par la pharmacie :"); if (code) act("pickup", { pickupCode: code }); });
+        if (m.status === "picked_up") mk("En route", "btn-primary", () => act("in-transit"));
+        if (["picked_up", "in_transit"].includes(m.status)) mk("Livrer (code destinataire)", "btn-primary", () => {
+          const proof = prompt("Code de réception donné par le client :");
+          if (proof) act("deliver", { proof });
+        });
+        if (!["delivered", "failed"].includes(m.status)) mk("Signaler un échec", "btn-ghost", () => {
+          const reason = prompt("Motif de l'échec (adresse introuvable, client absent…) :");
+          if (reason) act("fail", { reason });
+        });
+      });
+    }
+
+    // ============================== PROFIL & ZONES
+    async function renderProfile() {
+      const r = await api("/courier/me");
+      const cr = r.courier;
+      if (!cr) return renderNewProfile();
+      view.innerHTML = `
+        <div class="pf-card"><h2>Profil livreur</h2>
+          <div class="pf-field"><label>Disponibilité</label>
+            <div class="pf-row no-stretch">
+              <button class="btn btn-sm ${cr.status === "available" ? "btn-primary" : "btn-ghost"}" data-av="available">Disponible</button>
+              <button class="btn btn-sm ${cr.status === "offline" ? "btn-danger" : "btn-ghost"}" data-av="offline">Hors ligne</button>
+            </div></div>
+          <div class="pf-field"><label>Véhicule</label><select class="pf-select" id="vehicle">${["moto", "tricycle", "voiture", "velo"].map((v) => `<option ${cr.vehicle === v ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+          <div class="pf-field"><label>Ville</label><input class="pf-input" id="city" value="${cr.city}"></div>
+          <button class="btn btn-primary btn-block" id="save-profile">${icon("check")} Enregistrer le profil</button>
+        </div>
+        <div class="pf-card"><h3>Zones de couverture</h3>
+          <p class="small muted">Déclarez les quartiers que vous couvrez et votre tarif. Les pharmacies vous voient quand elles assignent une livraison dans ces zones.</p>
+          <div class="pf-row no-stretch">
+            <input class="pf-input" id="zone-district" placeholder="Quartier (ex. Faladié)">
+            <input class="pf-input" id="zone-fee" type="number" placeholder="Frais FCFA" style="max-width:120px">
+            <button class="btn btn-primary btn-sm" id="add-zone" style="min-height:44px">${icon("plus")}</button>
+          </div>
+          <div style="margin-top:10px">
+            ${cr.zones.map((z) => `<div class="pf-row no-stretch" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--pf-line)">
+              <div style="flex:1"><strong>${z.district}</strong> <span class="small muted">· ${fmtFcfa(z.fee_fcfa)}</span></div>
+              <button class="btn btn-ghost btn-sm" data-del-zone="${z.district}">Retirer</button></div>`).join("") || '<p class="small muted">Aucune zone déclarée : ajoutez vos quartiers.</p>'}
+          </div>
+        </div>`;
+      view.querySelectorAll("[data-av]").forEach((b) => (b.onclick = async () => {
+        await api("/courier/availability", { body: { status: b.dataset.av } });
+        toast("Disponibilité mise à jour", "ok"); renderProfile();
+      }));
+      $("#save-profile").onclick = async () => {
+        await api("/courier/profile", { body: { vehicle: $("#vehicle").value, city: $("#city").value } });
+        toast("Profil enregistré", "ok");
+      };
+      $("#add-zone").onclick = async () => {
+        const d = $("#zone-district").value.trim();
+        if (!d) return toast("Nom du quartier requis", "err");
+        await api("/courier/zones/" + encodeURIComponent(d) + "?fee=" + ($("#zone-fee").value || 1000), { method: "PUT" });
+        toast("Zone ajoutée", "ok"); renderProfile();
+      };
+      view.querySelectorAll("[data-del-zone]").forEach((b) => (b.onclick = async () => {
+        await api("/courier/zones/" + encodeURIComponent(b.dataset.delZone), { method: "DELETE" });
+        toast("Zone retirée", "ok"); renderProfile();
+      }));
+    }
+    function renderNewProfile() {
+      view.innerHTML = `
+        <div class="pf-card"><h2>Créer mon profil livreur</h2>
+          <p class="small muted">Renseignez votre véhicule et votre ville, puis déclarez vos zones.</p>
+          <div class="pf-field"><label>Véhicule</label><select class="pf-select" id="vehicle"><option>moto</option><option>tricycle</option><option>voiture</option><option>velo</option></select></div>
+          <div class="pf-field"><label>Ville</label><input class="pf-input" id="city" value="Bamako"></div>
+          <button class="btn btn-primary btn-block" id="create">${icon("check")} Créer mon profil</button>
+        </div>`;
+      $("#create").onclick = async () => {
+        await api("/courier/profile", { body: { vehicle: $("#vehicle").value, city: $("#city").value } });
+        toast("Profil créé", "ok"); renderProfile();
+      };
+    }
+
+    async function renderMe() {
+      view.innerHTML = `
+        <div class="pf-card"><div class="pf-row no-stretch">
+          <span style="width:44px;height:44px;border-radius:12px;background:var(--pf-primary-soft);display:inline-flex;align-items:center;justify-content:center;color:var(--pf-primary)">${icon("user", 22)}</span>
+          <div style="flex:1"><strong>${me.fullName}</strong><div class="small muted">${me.email}</div></div>
+        </div></div>
+        <div class="pf-card"><h3>Confidentialité de mission</h3>
+          <p class="small muted">Par conception, votre espace n'affiche jamais le contenu des commandes : ni ordonnance, ni médicament. Vous voyez uniquement l'itinéraire et les codes de remise.</p>
+        </div>`;
+    }
+
+    await activate("missions");
+  })();
+  </script>
+</body>
+</html>

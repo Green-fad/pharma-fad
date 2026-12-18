@@ -1,0 +1,23 @@
+{
+  "name": "pharma-fad",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pharma Fad — plateforme pharmaceutique intelligente (Green Fad, Mali)",
+  "scripts": {
+    "dev": "wrangler dev --local --port 8788",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "hono": "^5.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.1",
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.172.1"
+  }
+}

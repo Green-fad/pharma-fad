@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pharma Fad — Espace client</title>
+  <meta name="theme-color" content="#0E7C3A">
+  <link rel="stylesheet" href="/assets/pf.css">
+  <script src="/assets/shell.js"></script>
+</head>
+<body>
+  <header class="pf-topbar">
+    <span class="pf-logo"><span class="pf-mark">+</span> Pharma Fad</span>
+    <span class="pf-badge">Green Fad · Mali</span>
+  </header>
+
+  <!-- connexion / inscription (grand public : jamais bloquant) -->
+  <main id="auth" class="pf-main pf-hidden">
+    <div class="pf-card">
+      <h2>Bienvenue sur Pharma Fad</h2>
+      <p class="small muted">Scannez votre ordonnance ou cherchez vos médicaments dans les pharmacies partenaires de Bamako. L'IA vous aide — mais elle reste optionnelle : tout le parcours existe en manuel.</p>
+      <div class="pf-field"><label>Adresse e-mail</label><input class="pf-input" id="lg-email" type="email" autocomplete="email"></div>
+      <div class="pf-field"><label>Mot de passe</label><input class="pf-input" id="lg-pass" type="password"></div>
+      <button class="btn btn-primary btn-block" id="lg-in">Se connecter</button>
+      <div class="pf-section-title"><span class="small muted">Nouveau chez nous ?</span></div>
+      <div class="pf-field"><label>Nom complet</label><input class="pf-input" id="rg-name"></div>
+      <div class="pf-field"><label>Adresse e-mail</label><input class="pf-input" id="rg-email" type="email" autocomplete="email"></div>
+      <div class="pf-field"><label>Téléphone (optionnel)</label><input class="pf-input" id="rg-phone" type="tel"></div>
+      <div class="pf-field"><label>Mot de passe (8 caractères minimum)</label><input class="pf-input" id="rg-pass" type="password"></div>
+      <button class="btn btn-ghost btn-block" id="rg-in">Créer mon compte</button>
+    </div>
+  </main>
+
+  <!-- application -->
+  <main id="ui" class="pf-main pf-hidden">
+    <div id="view"></div>
+  </main>
+
+  <nav class="pf-bottomnav pf-hidden" id="nav">
+    <a href="#" data-tab="home" class="active"><span data-ic="home"></span>Accueil</a>
+    <a href="#" data-tab="scan"><span data-ic="scan"></span>Scanner</a>
+    <a href="#" data-tab="search"><span data-ic="search"></span>Rechercher</a>
+    <a href="#" data-tab="cart"><span data-ic="cart"></span>Panier</a>
+    <a href="#" data-tab="me"><span data-ic="user"></span>Compte</a>
+  </nav>
+
+  <script>
+  (async () => {
+    const me = await window.requireAuth();
+    if (!me) return;
+    const $ = (s) => document.querySelector(s);
+    const view = $("#view");
+    document.getElementById("auth").classList.add("pf-hidden");
+    document.getElementById("ui").classList.remove("pf-hidden");
+    document.getElementById("nav").classList.remove("pf-hidden");
+    document.querySelectorAll("[data-ic]").forEach((el) => (el.innerHTML = window.icon(el.dataset.ic)));
+    document.getElementById("nav").querySelectorAll("a").forEach((a) => {
+      a.onclick = (e) => { e.preventDefault(); activate(a.dataset.tab); };
+    });
+
+    // panier local (combiné scan + manuel), groupé par pharmacie
+    const cartKey = "pf-cart-v1";
+    let cart = JSON.parse(localStorage.getItem(cartKey) || "[]");
+    const saveCart = () => { localStorage.setItem(cartKey, JSON.stringify(cart)); refreshCartDot(); };
+    const cartCount = () => cart.reduce((s, i) => s + i.qty, 0);
+    function refreshCartDot() {
+      const tab = document.querySelector('[data-tab="cart"]');
+      if (!tab) return;
+      const base = "Panier";
+      tab.lastChild.textContent = cartCount() ? base + " (" + cartCount() + ")" : base;
+    }
+
+    let tab = "home";
+    async function activate(t) {
+      tab = t;
+      document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === t));
+      if (t === "home") renderHome();
+      if (t === "scan") renderScan();
+      if (t === "search") renderSearch();
+      if (t === "cart") renderCart();
+      if (t === "me") renderMe();
+      window.scrollTo(0, 0);
+    }
+
+    // ============================== ACCUEIL
+    async function renderHome() {
+      view.innerHTML = '<div class="pf-card"><div class="pf-empty">Chargement…</div></div>';
+      let orders = [];
+      try { orders = (await api("/app/orders")).orders; } catch (e) { toast(e.message, "err"); }
+      const active = orders.filter((o) => ["pending", "accepted", "clarification", "preparing", "ready", "in_delivery"].includes(o.status));
+      view.innerHTML = `
+        <div class="pf-card" style="background:linear-gradient(135deg,#0E7C3A,#17A94A);color:#fff;border:none">
+          <h2 style="color:#fff">Bonjour ${me.fullName.split(" ")[0]}</h2>
+          <p class="small" style="opacity:.9;margin:0 0 12px">Ordonnance en main ? Scannez-la : l'IA prépare votre panier depuis les stocks réels des pharmacies partenaires.</p>
+          <div class="pf-row no-stretch" style="gap:8px">
+            <button class="btn btn-sm" style="background:#fff;color:#0E7C3A" id="go-scan">${icon("scan")} Scanner</button>
+            <button class="btn btn-sm" style="background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.4)" id="go-search">${icon("search")} Rechercher</button>
+          </div>
+        </div>
+        <div class="pf-section-title"><h3 style="margin:0">Mes commandes en cours</h3></div>
+        <div id="active-orders">${active.length ? active.map(orderRow).join("") : '<div class="pf-card"><div class="pf-empty">Aucune commande en cours.<br>Vos commandes apparaîtront ici après confirmation.</div></div>'}</div>
+        <div class="pf-section-title"><h3 style="margin:0">Historique</h3></div>
+        ${orders.filter((o) => !active.includes(o)).slice(0, 10).map(orderRow).join("") || '<p class="small muted">—</p>'}`;
+      $("#go-scan").onclick = () => activate("scan");
+      $("#go-search").onclick = () => activate("search");
+      view.querySelectorAll("[data-order]").forEach((el) => (el.onclick = () => openOrder(el.dataset.order)));
+    }
+    function orderRow(o) {
+      return `<div class="pf-card" data-order="${o.id}" style="cursor:pointer">
+        <div class="pf-row between no-stretch" style="justify-content:space-between">
+          <div><strong>${o.code}</strong> <span class="small muted">· ${o.pharmacyName}</span>
+          <div class="small muted">${fmtFcfa(o.total_fcfa)} · ${fmtDateTime(o.created_at)}</div></div>
+          ${statusBadge(o.status)}
+        </div></div>`;
+    }
+    async function openOrder(id) {
+      const r = await api("/app/orders/" + id);
+      const o = r.order;
+      view.innerHTML = `
+        <button class="btn btn-ghost btn-sm" id="back">← Retour</button>
+        <div class="pf-card">
+          <div class="pf-row no-stretch" style="justify-content:space-between">
+            <div><h2 style="margin:0">${o.code}</h2><div class="small muted">${o.pharmacyName} · ${fmtDateTime(o.created_at)}</div></div>
+            ${statusBadge(o.status)}
+          </div>
+          <div class="pf-tablewrap" style="margin-top:10px"><table class="pf-table">
+            <thead><tr><th>Produit</th><th>Qté</th><th>Prix</th><th>Total</th></tr></thead>
+            <tbody>${r.items.map((i) => `<tr><td>${i.name_snapshot}${i.dosage ? ' <span class="small muted">' + i.dosage + "</span>" : ""}</td>
+              <td>${i.qty}</td><td>${fmtFcfa(i.unit_price)}</td><td>${fmtFcfa(i.subtotal)}</td></tr>`).join("")}
+            <tr><td colspan="3">Frais de livraison (${o.delivery_mode === "delivery" ? "livraison" : "retrait"})</td><td>${fmtFcfa(o.delivery_fee)}</td></tr>
+            <tr><td colspan="3"><strong>Total</strong> ${statusBadge(o.payment_status)}</td><td><strong>${fmtFcfa(o.total_fcfa)}</strong></td></tr>
+          </tbody></table></div>
+          ${o.status === "delivered" && r.delivery && r.delivery.proof_type ? '<p class="small muted">Preuve de livraison : code de réception confirmé par le livreur.</p>' : ""}
+          ${["pending", "accepted", "clarification"].includes(o.status) ? '<button class="btn btn-danger btn-block" id="cancel-order" style="margin-top:10px">Annuler la commande</button>' : ""}
+          <button class="btn btn-ghost btn-block" id="back2" style="margin-top:10px">Retour à l'accueil</button>
+        </div>
+        <div class="pf-card"><h3>Suivi</h3>
+          <ul class="pf-timeline">${r.events.map((e) => `<li><strong>${e.action}</strong> ${e.detail ? "· " + e.detail : ""}<br><span class="small muted">${fmtDateTime(e.created_at)}</span></li>`).join("") || "<li>En attente de traitement</li>"}</ul>
+        </div>`;
+      $("#back").onclick = $("#back2").onclick = () => activate("home");
+      const c = $("#cancel-order");
+      if (c) c.onclick = async () => {
+        if (!(await confirmDialog("Annuler", "Annuler cette commande ?", { danger: true, okLabel: "Annuler la commande" }))) return;
+        await api("/app/orders/" + id + "/cancel", { method: "POST" });
+        toast("Commande annulée", "ok"); activate("home");
+      };
+    }
+
+    // ============================== SCANNER D'ORDONNANCE
+    let prescId = null, stopCam = null;
+    function renderScan() {
+      if (prescId) return renderPrescription();
+      view.innerHTML = `
+        <div class="pf-card">
+          <h2>Scanner une ordonnance</h2>
+          <p class="small muted">L'IA lit les lignes de médicaments, puis prépare un panier à partir des stocks réels. Vous relisez et corrigez tout avant de commander — et sans IA, la saisie assistée fait le même travail.</p>
+          <div id="scan-area"></div>
+          <div class="pf-row no-stretch" style="gap:8px;margin-top:12px">
+            <button class="btn btn-ghost btn-sm" id="pick-file">${icon("doc")} Importer une photo</button>
+            <input type="file" id="file-in" accept="image/*" capture="environment" class="pf-hidden">
+          </div>
+        </div>
+        <div class="pf-card"><h3>Comment c'est traité</h3>
+          <p class="small muted">1. L'image est chiffrée puis stockée de façon confidentielle.<br>2. Le moteur de lecture transcrit les lignes visibles (aucun prix ni diagnostic inventé).<br>3. Les correspondances viennent uniquement des stocks réels des pharmacies vérifiées.<br>4. Le pharmacien vérifie votre ordonnance avant délivrance.</p>
+        </div>`;
+      $("#pick-file").onclick = () => $("#file-in").click();
+      $("#file-in").onchange = async (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        await uploadImage(await fileToDataUrl(f));
+      };
+      startCameraPreview();
+    }
+    async function fileToDataUrl(f) {
+      return new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(r.result); r.onerror = rej;
+        r.readAsDataURL(f);
+      });
+    }
+    async function startCameraPreview() {
+      const area = $("#scan-area");
+      if (!navigator.mediaDevices?.getUserMedia) return;
+      area.innerHTML = `<div class="pf-scan-wrap"><video autoplay muted playsinline></video><div class="pf-scan-frame"></div><div class="pf-scan-hint">Cadrez l'ordonnance, puis « Capturer »</div></div>
+        <button class="btn btn-primary btn-block" style="margin-top:10px" id="snap">${icon("camera")} Capturer et analyser</button>`;
+      const video = area.querySelector("video");
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } } });
+        video.srcObject = stream;
+      } catch { area.innerHTML = '<div class="pf-banner warn">Caméra indisponible : importez une photo de l\'ordonnance.</div>'; return; }
+      stopCam = () => { stream.getTracks().forEach((t) => t.stop()); };
+      $("#snap").onclick = () => {
+        const c = document.createElement("canvas");
+        const w = Math.min(1024, video.videoWidth || 1024);
+        c.width = w; c.height = Math.round((w * (video.videoHeight || 768)) / (video.videoWidth || 1024));
+        c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+        stopCam(); stopCam = null;
+        uploadImage(c.toDataURL("image/jpeg", .82));
+      };
+    }
+    async function uploadImage(dataUrl) {
+      const area = $("#scan-area") || view;
+      area.innerHTML = '<div class="pf-card"><div class="pf-empty">Analyse en cours… l\'image est chiffrée puis transcrite.</div></div>';
+      let r;
+      try {
+        r = await api("/app/prescriptions", { body: { image: dataUrl, mime: dataUrl.startsWith("data:image/png") ? "image/png" : "image/jpeg" } });
+      } catch (e) { toast(e.message, "err"); renderScan(); return; }
+      prescId = r.prescriptionId;
+      toast(r.note || "Analyse terminée", r.items.length ? "ok" : "");
+      renderPrescription();
+    }
+
+    // lignes analysées + corrections + correspondances
+    async function renderPrescription() {
+      view.innerHTML = '<div class="pf-card"><div class="pf-empty">Chargement…</div></div>';
+      let m;
+      try { m = await api("/app/prescriptions/" + prescId + "/match"); }
+      catch (e) {
+        // aucune ligne : proposer la saisie assistée immédiatement
+        view.innerHTML = assistEntryHTML(e.message);
+        bindAssist();
+        return;
+      }
+      const rows = m.lines.map((l) => `
+        <div class="pf-card" data-line="${l.itemId || l.rawText}">
+          <div class="pf-row no-stretch" style="justify-content:space-between">
+            <div style="flex:1"><strong>${l.rawText}</strong>${l.dosage ? ' <span class="muted small">· ' + l.dosage + "</span>" : ""}
+            <div class="small muted">Quantité : ${l.qty}</div></div>
+            ${l.confidence === "high" ? '<span class="badge ok">lu avec certitude</span>' : l.confidence === "medium" ? '<span class="badge warn">à vérifier</span>' : '<span class="badge err">illisible</span>'}
+          </div>
+          ${l.needsClarification ? `<div class="pf-field" style="margin-top:8px"><label>Corrigez ou complétez cette ligne</label>
+            <input class="pf-input" data-clarify="${l.itemId}" placeholder="ex. Paracétamol 500 mg"></div>` : ""}
+          ${l.candidates.length ? `<div class="small muted" style="margin-top:8px">Correspondances (stocks réels) :</div>
+            <div class="pf-tablewrap"><table class="pf-table"><thead><tr><th>Produit</th><th>Pharmacie</th><th>Prix</th></tr></thead>
+            <tbody>${l.candidates.slice(0, 3).map((c) => `<tr><td>${c.name}</td><td class="small">${c.pharmacyName}</td><td>${fmtFcfa(c.priceFcfa)}</td></tr>`).join("")}</tbody></table></div>`
+            : '<div class="pf-banner warn" style="margin-top:8px">Aucun équivalent trouvé dans les pharmacies partenaires — vous pourrez commander le reste manuellement.</div>'}
+        </div>`).join("");
+      const best = m.carts[0];
+      view.innerHTML = `
+        <button class="btn btn-ghost btn-sm" id="reset">${icon("refresh")} Nouvelle ordonnance</button>
+        ${rows}
+        <div class="pf-card"><h3>Panier proposé</h3>
+          ${best ? `
+            <div class="pf-row no-stretch" style="justify-content:space-between">
+              <div><strong>${best.pharmacyName}</strong><div class="small muted">${best.lines.length} ligne(s) couverte(s) · ${best.district || "Bamako"}</div></div>
+              <div style="text-align:right"><strong>${fmtFcfa(best.itemsTotalFcfa)}</strong></div>
+            </div>
+            <button class="btn btn-primary btn-block" style="margin-top:10px" id="take-cart">${icon("cart")} Préparer ce panier</button>
+            ${best.missing.length ? '<p class="small muted" style="margin:8px 0 0">Non couvert : ' + best.missing.join(" · ") + "</p>" : ""}`
+            : '<p class="small muted">Aucun produit de l\'ordonnance n\'est disponible pour l\'instant — passez par la recherche manuelle.</p>'}
+        </div>
+        <div class="pf-card"><h3>Saisie assistée</h3>
+          <p class="small muted">Ajoutez des lignes au même dossier (compléments, produits manqués) :</p>
+          <div class="pf-field"><input class="pf-input" id="assist-line" placeholder="Nom du médicament (ex. Ibuprofène 400 mg)"></div>
+          <button class="btn btn-ghost btn-block" id="assist-add">${icon("plus")} Ajouter la ligne</button>
+        </div>`;
+      $("#reset").onclick = () => { if (stopCam) stopCam(); prescId = null; renderScan(); };
+      const take = $("#take-cart");
+      if (take) take.onclick = async () => {
+        const b = m.carts[0];
+        b.lines.forEach((l) => addToCart(b.pharmacyId, b.pharmacyName, l.productId, l.name, l.priceFcfa, l.qty));
+        toast("Panier préparé : " + b.lines.length + " article(s)", "ok");
+        activate("cart");
+      };
+      view.querySelectorAll("[data-clarify]").forEach((inp) => {
+        inp.onchange = async () => {
+          const itemId = inp.dataset.clarify;
+          const line = m.lines.find((l) => l.itemId === itemId);
+          await api("/app/prescriptions/" + prescId + "/items/" + itemId, { method: "PATCH", body: { text: inp.value, qty: line ? line.qty : 1 } });
+          toast("Ligne corrigée", "ok"); renderPrescription();
+        };
+      });
+      bindAssist();
+    }
+    function assistEntryHTML(errMsg) {
+      return `<div class="pf-card"><h2>Saisie assistée</h2>
+        <p class="pf-banner info">${errMsg || "Aucune lecture automatique : saisissez les lignes de votre ordonnance — le panier est préparé depuis les stocks réels comme avec l'IA."}</p>
+        <div class="pf-field"><label>Ligne de l'ordonnance</label><input class="pf-input" id="assist-line" placeholder="ex. Amoxicilline 500 mg"></div>
+        <div class="pf-field"><label>Quantité</label><input class="pf-input" id="assist-qty" type="number" min="1" value="1"></div>
+        <button class="btn btn-primary btn-block" id="assist-add">${icon("plus")} Ajouter la ligne</button>
+        <div id="assist-lines" style="margin-top:8px"></div>
+        <button class="btn btn-ghost btn-block" id="assist-match" style="margin-top:10px">${icon("search")} Trouver les correspondances</button>
+        <button class="btn btn-ghost btn-block" id="reset" style="margin-top:8px">Revenir au scanner</button>
+      </div>`;
+    }
+    const assistCache = [];
+    function bindAssist() {
+      const add = $("#assist-add"), inp = $("#assist-line"), match = $("#assist-match"), reset = $("#reset");
+      if (reset) reset.onclick = () => { if (stopCam) stopCam(); prescId = null; renderScan(); };
+      if (!add) return;
+      add.onclick = async () => {
+        const text = inp.value.trim();
+        if (!text) return toast("Saisissez la ligne de l'ordonnance", "err");
+        const qty = parseInt(($("#assist-qty") || {}).value || "1", 10) || 1;
+        try {
+          const r = await api("/app/prescriptions/" + prescId + "/items", { body: { lines: [{ rawText: text, qty }] } });
+          assistCache.push(...r.items);
+          inp.value = "";
+          toast("Ligne ajoutée", "ok");
+          const box = $("#assist-lines");
+          if (box) box.innerHTML += '<div class="small">• ' + text + " ×" + qty + "</div>";
+        } catch (e) { toast(e.message, "err"); }
+      };
+      if (match) match.onclick = () => renderPrescription();
+    }
+
+    // ============================== RECHERCHE MANUELLE
+    let searchQ = "";
+    function renderSearch() {
+      view.innerHTML = `
+        <div class="pf-card"><h2>Recherche manuelle</h2>
+          <p class="small muted">Cherchez vos produits dans les pharmacies partenaires — prix réels, stocks réels. Sans IA.</p>
+          <div class="pf-row no-stretch">
+            <input class="pf-input" id="q" placeholder="ex. Paracétamol, Amoxicilline, sirop…" value="${searchQ.replace(/"/g, "&quot;")}">
+            <button class="btn btn-primary btn-sm" id="go" style="min-height:44px">${icon("search")}</button>
+          </div>
+        </div><div id="results"></div>`;
+      const run = async () => {
+        searchQ = $("#q").value.trim();
+        if (searchQ.length < 2) return toast("2 caractères minimum", "err");
+        $("#results").innerHTML = '<div class="pf-card"><div class="pf-empty">Recherche…</div></div>';
+        const r = await api("/app/search?q=" + encodeURIComponent(searchQ));
+        $("#results").innerHTML = r.results.length
+          ? r.results.map((p) => productRow(p)).join("")
+          : '<div class="pf-card"><div class="pf-empty">Aucun produit trouvé dans les pharmacies partenaires.<br>Essayez le nom générique (DCI).</div></div>';
+        bindAdd();
+      };
+      $("#go").onclick = run;
+      $("#q").onkeydown = (e) => { if (e.key === "Enter") run(); };
+    }
+    function productRow(p) {
+      return `<div class="pf-card" data-product='${JSON.stringify({ productId: p.id, name: p.name, pharmacyId: p.pharmacyId, pharmacyName: p.pharmacyName, priceFcfa: p.priceFcfa, maxQty: p.qty })}'>
+        <div class="pf-row no-stretch" style="justify-content:space-between">
+          <div style="flex:1"><strong>${p.name}</strong> ${p.category === "prescription" ? '<span class="badge warn">ordonnance</span>' : ""}
+          <div class="small muted">${p.pharmacyName} · ${p.district || "Bamako"} · en stock : ${p.qty}</div></div>
+          <div style="text-align:right"><strong>${fmtFcfa(p.priceFcfa)}</strong><br>
+          <button class="btn btn-primary btn-sm" data-add style="margin-top:6px">${icon("plus")} Ajouter</button></div>
+        </div></div>`;
+    }
+    function bindAdd() {
+      view.querySelectorAll("[data-product]").forEach((el) => {
+        el.querySelector("[data-add]").onclick = () => {
+          const p = JSON.parse(el.dataset.product);
+          addToCart(p.pharmacyId, p.pharmacyName, p.productId, p.name, p.priceFcfa, 1, p.maxQty);
+          toast(p.name + " ajouté au panier", "ok");
+        };
+      });
+    }
+    function addToCart(pharmacyId, pharmacyName, productId, name, priceFcfa, qty, maxQty = 99) {
+      const key = pharmacyId + "|" + productId;
+      const existing = cart.find((i) => i.key === key);
+      if (existing) existing.qty = Math.min(maxQty, existing.qty + qty);
+      else cart.push({ key, pharmacyId, pharmacyName, productId, name, priceFcfa, qty: Math.min(maxQty, qty) });
+      saveCart();
+    }
+
+    // ============================== PANIER + COMMANDE
+    function renderCart() {
+      if (!cart.length) {
+        view.innerHTML = '<div class="pf-card"><div class="pf-empty">Votre panier est vide.<br>Ajoutez des produits par scan d\'ordonnance ou par recherche.</div></div>';
+        return;
+      }
+      const byPh = {};
+      cart.forEach((i) => { (byPh[i.pharmacyId] = byPh[i.pharmacyId] || { name: i.pharmacyName, items: [] }).items.push(i); });
+      view.innerHTML = Object.entries(byPh).map(([pid, g]) => `
+        <div class="pf-card" data-ph="${pid}">
+          <h3>${g.name}</h3>
+          ${g.items.map((i) => `
+            <div class="pf-row no-stretch" style="justify-content:space-between;margin-bottom:8px">
+              <div style="flex:1"><strong>${i.name}</strong><div class="small muted">${fmtFcfa(i.priceFcfa)}</div></div>
+              <div class="pf-row no-stretch">
+                <button class="btn btn-ghost btn-sm" data-dec="${i.key}">−</button>
+                <span style="min-width:26px;text-align:center;font-weight:700">${i.qty}</span>
+                <button class="btn btn-ghost btn-sm" data-inc="${i.key}">+</button>
+                <button class="btn btn-ghost btn-sm" data-del="${i.key}">${icon("x")}</button>
+              </div>
+            </div>`).join("")}
+          <div class="pf-row no-stretch" style="justify-content:space-between;border-top:1px solid var(--pf-line);padding-top:10px">
+            <strong>Total articles</strong><strong>${fmtFcfa(g.items.reduce((s, i) => s + i.priceFcfa * i.qty, 0))}</strong>
+          </div>
+          <button class="btn btn-primary btn-block" data-checkout="${pid}" style="margin-top:12px">Commander à ${g.name.split(" ")[0]}</button>
+        </div>`).join("");
+      view.querySelectorAll("[data-inc]").forEach((b) => (b.onclick = () => { cart.find((i) => i.key === b.dataset.inc).qty++; saveCart(); renderCart(); }));
+      view.querySelectorAll("[data-dec]").forEach((b) => (b.onclick = () => {
+        const it = cart.find((i) => i.key === b.dataset.dec);
+        if (it.qty > 1) it.qty--; else cart = cart.filter((i) => i !== it);
+        saveCart(); renderCart();
+      }));
+      view.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => { cart = cart.filter((i) => i.key !== b.dataset.del); saveCart(); renderCart(); }));
+      view.querySelectorAll("[data-checkout]").forEach((b) => (b.onclick = () => renderCheckout(b.dataset.checkout)));
+    }
+    async function renderCheckout(pharmacyId) {
+      const items = cart.filter((i) => i.pharmacyId === pharmacyId);
+      const name = items[0].pharmacyName;
+      view.innerHTML = `
+        <button class="btn btn-ghost btn-sm" id="back">← Panier</button>
+        <div class="pf-card"><h2>Commande — ${name}</h2>
+          <div class="pf-field"><label>Mode de récupération</label>
+            <div class="pf-row no-stretch">
+              <button class="btn btn-ghost btn-sm" id="mode-pickup" style="min-height:44px;flex:1">${icon("home")} Retrait pharmacie</button>
+              <button class="btn btn-ghost btn-sm" id="mode-delivery" style="min-height:44px;flex:1">${icon("bike")} Livraison</button>
+            </div></div>
+          <div id="delivery-fields" class="pf-hidden">
+            <div class="pf-field"><label>Quartier (Bamako)</label>
+              <select class="pf-select" id="district">${["Badalabougou", "Bamako", "Bolibana", "Faladié", "Hamdallaye", "Kalaban Coura", "Lafiabougou", "Magnambougou", "Niaréla", "Sogoniko", "Torokorobougou"].map((d) => `<option>${d}</option>`).join("")}</select></div>
+            <div class="pf-field"><label>Adresse précise / point de repère</label><input class="pf-input" id="address" placeholder="ex. Rue 224, porte verte, près de la mosquée"></div>
+          </div>
+          <div class="pf-field"><label>Paiement</label>
+            <select class="pf-select" id="pay">
+              <option value="orange_money">Orange Money</option>
+              <option value="moov">Moov Money</option>
+              <option value="cash">Espèces à la remise</option>
+            </select></div>
+          <div class="pf-field"><label>Note pour le pharmacien (optionnel)</label><input class="pf-input" id="note"></div>
+          <button class="btn btn-primary btn-block" id="confirm">${icon("check")} Confirmer la commande</button>
+        </div>`;
+      let mode = "pickup";
+      const modeBtn = (m) => () => { mode = m; $("#delivery-fields").classList.toggle("pf-hidden", m !== "delivery"); $("#mode-pickup").classList.toggle("btn-primary", m === "pickup"); $("#mode-delivery").classList.toggle("btn-primary", m === "delivery"); };
+      $("#mode-pickup").onclick = modeBtn("pickup"); $("#mode-pickup").click();
+      $("#mode-delivery").onclick = modeBtn("delivery");
+      $("#back").onclick = renderCart;
+      $("#confirm").onclick = async () => {
+        const btn = $("#confirm");
+        btn.disabled = true; btn.textContent = "Confirmation…";
+        try {
+          const body = {
+            pharmacyId,
+            items: items.map((i) => ({ productId: i.productId, qty: i.qty })),
+            deliveryMode: mode,
+            deliveryDistrict: mode === "delivery" ? $("#district").value : undefined,
+            deliveryAddress: mode === "delivery" ? $("#address").value : undefined,
+            paymentMethod: $("#pay").value,
+            note: $("#note").value,
+          };
+          const r = await api("/app/orders", { body });
+          cart = cart.filter((i) => i.pharmacyId !== pharmacyId); saveCart();
+          prescId = null;
+          toast("Commande " + r.code + " confirmée — " + fmtFcfa(r.total), "ok");
+          openOrder(r.orderId);
+        } catch (e) { toast(e.message, "err"); btn.disabled = false; btn.textContent = "Confirmer la commande"; }
+      };
+    }
+
+    // ============================== COMPTE
+    async function renderMe() {
+      const notifs = await api("/app/notifications").catch(() => ({ notifications: [] }));
+      view.innerHTML = `
+        <div class="pf-card"><div class="pf-row no-stretch">
+          <span style="width:44px;height:44px;border-radius:12px;background:var(--pf-primary-soft);display:inline-flex;align-items:center;justify-content:center;color:var(--pf-primary)">${icon("user", 22)}</span>
+          <div style="flex:1"><strong>${me.fullName}</strong><div class="small muted">${me.email}</div></div>
+        </div></div>
+        <div class="pf-card"><h3>Notifications</h3>
+          ${notifs.notifications.length ? notifs.notifications.map((n) => `<div class="small" style="padding:8px 0;border-bottom:1px solid var(--pf-line)"><strong>${n.title}</strong><br><span class="muted">${n.body}</span></div>`).join("") : '<p class="small muted">Aucune notification.</p>'}
+        </div>
+        <div class="pf-card"><h3>Confidentialité</h3>
+          <p class="small muted">Vos ordonnances sont chiffrées au repos. Seuls vous et les pharmaciens de la pharmacie qui traite votre commande y accèdent — jamais les livreurs, qui ne voient que l'adresse et le code de remise.</p>
+        </div>
+        <button class="btn btn-danger btn-block" id="out">${icon("logout")} Déconnexion</button>`;
+      $("#out").onclick = async () => {
+        if (!(await confirmDialog("Déconnexion", "Fermer votre session ?", { danger: true, okLabel: "Se déconnecter" }))) return;
+        await api("/auth/logout", { method: "POST" });
+        location.reload();
+      };
+    }
+
+    refreshCartDot();
+    await activate("home");
+  })();
+  </script>
+</body>
+</html>

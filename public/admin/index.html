@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pharma Fad — Administration Green Fad</title>
+  <meta name="theme-color" content="#14231A">
+  <link rel="stylesheet" href="/assets/pf.css">
+  <script src="/assets/shell.js"></script>
+</head>
+<body>
+  <header class="pf-topbar">
+    <span class="pf-logo"><span class="pf-mark">+</span> Pharma Fad <span class="pf-badge">Administration</span></span>
+    <button class="btn btn-ghost btn-sm" id="out"></button>
+  </header>
+
+  <main id="auth" class="pf-main pf-hidden">
+    <div class="pf-card">
+      <h2>Administration Green Fad</h2>
+      <p class="small muted">Accès réservé aux administrateurs de la plateforme. L'administration supervise ; elle ne se substitue pas aux responsabilités professionnelles des pharmaciens.</p>
+      <div class="pf-field"><label>Adresse e-mail</label><input class="pf-input" id="lg-email" type="email"></div>
+      <div class="pf-field"><label>Mot de passe</label><input class="pf-input" id="lg-pass" type="password"></div>
+      <button class="btn btn-primary btn-block" id="lg-in">Se connecter</button>
+    </div>
+  </main>
+
+  <main id="ui" class="pf-main pf-hidden"><div id="view"></div></main>
+  <nav class="pf-bottomnav pf-hidden" id="nav">
+    <a href="#" data-tab="overview" class="active"><span data-ic="chart"></span>Vue</a>
+    <a href="#" data-tab="pharmacies"><span data-ic="pill"></span>Pharmacies</a>
+    <a href="#" data-tab="logistics"><span data-ic="truck"></span>Logistique</a>
+    <a href="#" data-tab="orders"><span data-ic="orders"></span>Commandes</a>
+    <a href="#" data-tab="settings"><span data-ic="settings"></span>Réglages</a>
+  </nav>
+
+  <script>
+  (async () => {
+    const me = await window.requireAuth(["platform_admin"]);
+    if (!me) return;
+    const $ = (s) => document.querySelector(s);
+    const view = $("#view");
+    $("#auth").classList.add("pf-hidden");
+    $("#ui").classList.remove("pf-hidden");
+    $("#nav").classList.remove("pf-hidden");
+    $("#out").innerHTML = icon("logout");
+    $("#out").onclick = async () => { if (await confirmDialog("Déconnexion", "Fermer la session ?", { danger: true, okLabel: "Se déconnecter" })) { await api("/auth/logout", { method: "POST" }); location.reload(); } };
+    document.querySelectorAll("#nav a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); activate(a.dataset.tab); }));
+
+    async function activate(t) {
+      document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === t));
+      if (t === "overview") renderOverview();
+      if (t === "pharmacies") renderPharmacies();
+      if (t === "logistics") renderLogistics();
+      if (t === "orders") renderOrders();
+      if (t === "settings") renderSettings();
+      window.scrollTo(0, 0);
+    }
+
+    // ============================== VUE D'ENSEMBLE (données réelles)
+    async function renderOverview() {
+      const s = await api("/admin/stats");
+      view.innerHTML = `
+        <div class="pf-kpis">
+          <div class="pf-kpi"><div class="v">${s.verifiedPharmacies}</div><div class="l">Pharmacies vérifiées</div></div>
+          <div class="pf-kpi"><div class="v">${s.pendingPharmacies}</div><div class="l">Dossiers à vérifier</div></div>
+          <div class="pf-kpi"><div class="v">${s.totalOrders}</div><div class="l">Commandes totales</div></div>
+          <div class="pf-kpi"><div class="v">${s.deliveredOrders}</div><div class="l">Livrées</div></div>
+          <div class="pf-kpi"><div class="v">${fmtFcfa(s.commissionsFcfa)}</div><div class="l">Commissions</div></div>
+          <div class="pf-kpi"><div class="v">${s.prescriptions}</div><div class="l">Ordonnances traitées</div></div>
+          <div class="pf-kpi"><div class="v">${s.activeCouriers}</div><div class="l">Livreurs actifs</div></div>
+          <div class="pf-kpi"><div class="v">${s.failedDeliveries}</div><div class="l">Livraisons échouées</div></div>
+        </div>
+        <div class="pf-card"><h3>Pilote Bamako</h3>
+          <p class="small muted">Le déploiement démarre par un pilote à Bamako : pharmacies partenaires vérifiées, logistique opérationnelle, indicateurs réels. L'extension géographique sera décidée après évaluation du pilote. Le lancement commercial reste soumis à la validation du cadre juridique malien.</p>
+        </div>
+        <div class="pf-card"><h3>Journal d'audit (opérations sensibles)</h3><div id="audit-box"><div class="pf-empty">Chargement…</div></div></div>`;
+      const a = await api("/admin/audit");
+      $("#audit-box").innerHTML = `<div class="pf-tablewrap"><table class="pf-table">
+        <thead><tr><th>Action</th><th>Entité</th><th>Par</th><th>Date</th></tr></thead>
+        <tbody>${a.audit.map((x) => `<tr><td class="mono small">${x.action}</td><td class="small">${x.entity || ""} ${x.entity_id ? "· " + x.entity_id.slice(0, 8) : ""}</td><td class="small">${x.actor || "système"}</td><td class="small">${fmtDateTime(x.created_at)}</td></tr>`).join("") || '<tr><td colspan="4" class="pf-empty">Aucune opération journalisée.</td></tr>'}</tbody></table></div>`;
+    }
+
+    // ============================== PHARMACIES
+    async function renderPharmacies() {
+      const r = await api("/admin/pharmacies");
+      view.innerHTML = `
+        <div class="pf-card"><h2>Pharmacies partenaires</h2>
+          <p class="small muted">Vérification des agréments avant activation. La commission et le plan d'abonnement sont configurables par établissement.</p>
+        </div>
+        ${r.pharmacies.map((p) => `
+        <div class="pf-card" data-ph="${p.id}">
+          <div class="pf-row no-stretch" style="justify-content:space-between">
+            <div style="flex:1"><strong>${p.name}</strong>
+              <div class="small muted">Agrément ${p.license_number} · ${p.city}${p.district ? " · " + p.district : ""} · ${p.staff} agent(s) · ${p.deliveredOrders} livrée(s)</div>
+              <div class="small muted">Commission : ${p.commission_rate} % · Plan : ${p.subscription_plan}</div>
+            </div>${statusBadge(p.status)}
+          </div>
+          <div class="pf-row no-stretch" style="gap:6px;margin-top:10px">
+            ${p.status === "pending" ? `<button class="btn btn-primary btn-sm" data-act="verify">Vérifier et activer</button>` : ""}
+            ${p.status === "verified" ? `<button class="btn btn-ghost btn-sm" data-act="suspend">Suspendre</button>` : ""}
+            ${p.status === "suspended" ? `<button class="btn btn-primary btn-sm" data-act="verify">Réactiver</button>` : ""}
+            <button class="btn btn-ghost btn-sm" data-commission="${p.commission_rate}">Commission</button>
+            <button class="btn btn-ghost btn-sm" data-staff>Ajouter un agent</button>
+          </div>
+        </div>`).join("") || '<div class="pf-card"><div class="pf-empty">Aucune pharmacie enregistrée.</div></div>'}`;
+      view.querySelectorAll("[data-ph]").forEach((card) => {
+        const id = card.dataset.ph;
+        card.querySelectorAll("[data-act]").forEach((b) => (b.onclick = async () => {
+          await api("/admin/pharmacies/" + id + "/" + b.dataset.act, { body: {} });
+          toast("Pharmacie mise à jour", "ok"); renderPharmacies();
+        }));
+        const cb = card.querySelector("[data-commission]");
+        if (cb) cb.onclick = async () => {
+          const rate = prompt("Nouveau taux de commission (%) :", cb.dataset.commission);
+          if (rate === null) return;
+          try { await api("/admin/pharmacies/" + id + "/commission", { body: { rate } }); toast("Commission mise à jour", "ok"); renderPharmacies(); }
+          catch (e) { toast(e.message, "err"); }
+        };
+        const sb = card.querySelector("[data-staff]");
+        if (sb) sb.onclick = async () => {
+          const email = prompt("E-mail du compte du pharmacien (il doit d'abord créer son compte) :");
+          if (!email) return;
+          try { await api("/admin/pharmacies/" + id + "/staff", { body: { email } }); toast("Agent rattaché et notifié", "ok"); }
+          catch (e) { toast(e.message, "err"); }
+        };
+      });
+    }
+
+    // ============================== LOGISTIQUE
+    async function renderLogistics() {
+      const r = await api("/admin/logistics");
+      view.innerHTML = `
+        <div class="pf-card"><h2>Entreprises de livraison</h2>
+          <div class="pf-row no-stretch">
+            <input class="pf-input" id="co-name" placeholder="Nom de l'entreprise">
+            <input class="pf-input" id="co-phone" placeholder="Téléphone" style="max-width:150px">
+            <button class="btn btn-primary btn-sm" id="co-add" style="min-height:44px">${icon("plus")}</button>
+          </div>
+          ${r.companies.map((co) => `<div class="pf-row no-stretch" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--pf-line)">
+            <div style="flex:1"><strong>${co.name}</strong> <span class="small muted">· ${co.city}</span></div>
+            ${statusBadge(co.status)}
+            ${co.status === "pending" ? `<button class="btn btn-primary btn-sm" data-v="${co.id}">Vérifier</button>` : `<button class="btn btn-ghost btn-sm" data-s="${co.id}">Suspendre</button>`}
+          </div>`).join("") || '<p class="small muted">Aucune entreprise partenaire.</p>'}
+        </div>
+        <div class="pf-card"><h2>Livreurs</h2>
+          <div class="pf-tablewrap"><table class="pf-table">
+            <thead><tr><th>Livreur</th><th>Type</th><th>Véhicule</th><th>Ville</th><th>Missions livrées</th></tr></thead>
+            <tbody>${r.couriers.map((cr) => `<tr><td><strong>${cr.full_name}</strong></td><td>${cr.type === "company" ? cr.companyName || "entreprise" : cr.type === "pharmacy_employee" ? "employé pharmacie" : "indépendant"}</td><td>${cr.vehicle}</td><td>${cr.city}</td><td>${cr.delivered}</td></tr>`).join("") || '<tr><td colspan="5" class="pf-empty">Aucun livreur enregistré.</td></tr>'}</tbody>
+          </table></div>
+          <div class="pf-section-title"><h3 style="margin:0">Rattacher un livreur</h3></div>
+          <div class="pf-row no-stretch">
+            <input class="pf-input" id="cr-email" placeholder="E-mail du compte">
+            <button class="btn btn-primary btn-sm" id="cr-add" style="min-height:44px">Rattacher</button>
+          </div>
+        </div>`;
+      $("#co-add").onclick = async () => {
+        const name = $("#co-name").value.trim();
+        if (!name) return toast("Nom requis", "err");
+        await api("/admin/logistics/companies", { body: { name, contactPhone: $("#co-phone").value } });
+        toast("Entreprise créée", "ok"); renderLogistics();
+      };
+      view.querySelectorAll("[data-v]").forEach((b) => (b.onclick = async () => { await api("/admin/logistics/companies/" + b.dataset.v + "/verify", { body: {} }); toast("Entreprise vérifiée", "ok"); renderLogistics(); }));
+      view.querySelectorAll("[data-s]").forEach((b) => (b.onclick = async () => { await api("/admin/logistics/companies/" + b.dataset.s + "/suspend", { body: {} }); toast("Entreprise suspendue", "ok"); renderLogistics(); }));
+      $("#cr-add").onclick = async () => {
+        try { await api("/admin/logistics/couriers", { body: { email: $("#cr-email").value } }); toast("Livreur rattaché et notifié", "ok"); renderLogistics(); }
+        catch (e) { toast(e.message, "err"); }
+      };
+    }
+
+    // ============================== COMMANDES
+    async function renderOrders() {
+      const r = await api("/admin/orders");
+      view.innerHTML = `<div class="pf-tablewrap"><table class="pf-table">
+        <thead><tr><th>Code</th><th>Pharmacie</th><th>Client</th><th>Total</th><th>Commission</th><th>Statut</th></tr></thead>
+        <tbody>${r.orders.map((o) => `<tr><td class="mono small">${o.code}</td><td class="small">${o.pharmacyName}</td><td class="small">${o.clientName}</td>
+        <td>${fmtFcfa(o.total_fcfa)}<div class="small muted">${statusBadge(o.payment_status)}</div></td><td>${fmtFcfa(o.commission_amount)}</td><td>${statusBadge(o.status)}</td></tr>`).join("") || '<tr><td colspan="6" class="pf-empty">Aucune commande.</td></tr>'}</tbody></table></div>`;
+    }
+
+    // ============================== RÉGLAGES
+    async function renderSettings() {
+      const r = await api("/admin/settings");
+      const s = r.settings;
+      view.innerHTML = `
+        <div class="pf-card"><h2>Modèle économique</h2>
+          <div class="pf-field"><label>Commission commande par défaut (%)</label><input class="pf-input" id="s-order" type="number" value="${s.commissions?.orderDefaultRate ?? 10}"></div>
+          <div class="pf-field"><label>Commission logistique par défaut (%)</label><input class="pf-input" id="s-delivery" type="number" value="${s.commissions?.deliveryDefaultRate ?? 15}"></div>
+          <div class="pf-field"><label>Frais de livraison par défaut (FCFA)</label><input class="pf-input" id="s-fee" type="number" value="${s.logistics?.defaultFeeFcfa ?? 1000}"></div>
+          <button class="btn btn-primary btn-block" id="save">${icon("check")} Enregistrer</button>
+        </div>
+        <div class="pf-card"><h3>Plans d'abonnement pharmacies</h3>
+          ${Object.entries(s.subscriptionPlans || {}).map(([k, v]) => `<div class="small" style="padding:6px 0"><strong>${v.label}</strong> — ${fmtFcfa(v.monthlyFcfa)} / mois <span class="muted">(${k})</span></div>`).join("")}
+          <p class="small muted">Les tarifs sont configurables dans la base (settings.subscriptionPlans) et transparents pour les pharmacies.</p>
+        </div>`;
+      $("#save").onclick = async () => {
+        await api("/admin/settings/commissions", { method: "PUT", body: { orderDefaultRate: parseFloat($("#s-order").value), deliveryDefaultRate: parseFloat($("#s-delivery").value) } });
+        await api("/admin/settings/logistics", { method: "PUT", body: { defaultFeeFcfa: parseFloat($("#s-fee").value), courierEarningsShare: s.logistics?.courierEarningsShare ?? 70 } });
+        toast("Configuration enregistrée", "ok");
+      };
+    }
+
+    await activate("overview");
+  })();
+  </script>
+</body>
+</html>
